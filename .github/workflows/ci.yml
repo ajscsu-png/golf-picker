@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Dispatched by dependabot-automerge after it updates a stale PR from main.
+  workflow_dispatch:
 
 permissions:
   contents: read

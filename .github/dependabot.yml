@@ -1,13 +1,31 @@
-# Weekly dependency updates. Minor/patch bumps are grouped into one PR per
-# ecosystem and directory; majors arrive as individual PRs so they can be
-# reviewed on their own. Security fixes are opened as soon as they're published.
+# Monthly dependency updates (this pool app idles between tournaments).
+# Minor/patch bumps are grouped into one PR per ecosystem; majors that need the
+# Next 16 / ESLint 9 migration are ignored until that lands. Security fixes are
+# still opened as soon as they're published.
 version: 2
 updates:
   - package-ecosystem: "npm"
     directory: "/"
+    ignore:
+      # Next 16 needs the hand migration (proxy.ts, flat ESLint config).
+      - dependency-name: "next"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "eslint-config-next"
+        update-types: ["version-update:semver-major"]
+      # eslint-config-next 15 peers on ESLint 8/9; ESLint 10 fails npm ci.
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      # Tailwind 4 is a config rewrite; do it by hand.
+      - dependency-name: "tailwindcss"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint does not support TypeScript 7 yet.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # @types/node tracks the Vercel Node runtime; bump it with the runtime.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
       time: "06:00"
       timezone: "America/Chicago"
     open-pull-requests-limit: 5
@@ -19,8 +37,7 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
       time: "06:00"
       timezone: "America/Chicago"
     open-pull-requests-limit: 5
