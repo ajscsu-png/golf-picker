@@ -7,6 +7,11 @@ updates:
   - package-ecosystem: "npm"
     directory: "/"
     ignore:
+      # Next 16 needs the hand migration (proxy.ts, flat ESLint config).
+      - dependency-name: "next"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "eslint-config-next"
+        update-types: ["version-update:semver-major"]
       # eslint-config-next 15 peers on ESLint 8/9; ESLint 10 fails npm ci.
       - dependency-name: "eslint"
         update-types: ["version-update:semver-major"]
