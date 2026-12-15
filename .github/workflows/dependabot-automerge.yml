@@ -1,0 +1,100 @@
+name: dependabot-automerge
+
+# Merges green Dependabot patch/minor PRs on a schedule so nobody has to click.
+# Majors are left open for review. A green PR that has fallen behind main is
+# updated from main and CI is dispatched on it; conflicts are left to Dependabot.
+# Deliberately a scheduled job, not GitHub's auto-merge feature.
+
+on:
+  schedule:
+    - cron: "23 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: dependabot-automerge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Merge safe Dependabot PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          asked=" "
+          is_safe() { # $1 = PR title
+            local t="$1"
+            # Grouped updates are configured as "...-minor-and-patch" in dependabot.yml.
+            if [[ "$t" == *"minor-and-patch group"* || "$t" == *"-and-patch group"* ]]; then return 0; fi
+            if [[ "$t" =~ from\ [^0-9\ ]*([0-9]+)\.?([0-9]*)[^\ ]*\ to\ [^0-9\ ]*([0-9]+)\.?([0-9]*) ]]; then
+              local fm="${BASH_REMATCH[1]}" fn="${BASH_REMATCH[2]}" tm="${BASH_REMATCH[3]}" tn="${BASH_REMATCH[4]}"
+              [ "$fm" = "$tm" ] || return 1
+              # 0.x versions: a minor bump can break, treat as major.
+              if [ "$fm" = "0" ] && [ "$fn" != "$tn" ]; then return 1; fi
+              return 0
+            fi
+            return 1
+          }
+          # Each merge makes GitHub recompute the other PRs (state UNKNOWN/BEHIND), so
+          # scan repeatedly: up to 8 passes, 30s apart, stopping when a pass does nothing.
+          for pass in 1 2 3 4 5 6 7 8; do
+          progress=0
+          while read -r pr; do
+            n=$(jq -r .number <<<"$pr"); title=$(jq -r .title <<<"$pr")
+            if ! is_safe "$title"; then echo "#$n skip (major/unknown): $title"; continue; fi
+            info=$(gh pr view "$n" --repo "$REPO" --json mergeStateStatus,headRefOid,headRefName,statusCheckRollup) || { echo "#$n could not read status"; continue; }
+            state=$(jq -r .mergeStateStatus <<<"$info"); sha=$(jq -r .headRefOid <<<"$info")
+            total=$(jq '.statusCheckRollup | length' <<<"$info")
+            bad=$(jq '[.statusCheckRollup[] | select(
+                (.status? // "COMPLETED") != "COMPLETED"
+                or ((.conclusion? // .state? // "SUCCESS") | IN("SUCCESS","SKIPPED","NEUTRAL") | not))] | length' <<<"$info")
+            # Never comment "@dependabot rebase": Dependabot ignores commands from the
+            # Actions bot ("only users with push access") and each refusal emails the owner.
+            if [ "$state" = "DIRTY" ]; then
+              echo "#$n DIRTY: left for Dependabot, which rebases conflicted PRs itself"; continue
+            fi
+            if [ "$state" = "BEHIND" ]; then
+              # Only seen with strict branch protection. Merge main into the branch, then
+              # dispatch CI: pushes made with GITHUB_TOKEN start no pull_request runs.
+              case "$asked" in *" $n "*) continue;; esac
+              asked="$asked$n "
+              if [ "$total" -eq 0 ] || [ "$bad" -ne 0 ]; then echo "#$n BEHIND and not green: leaving it"; continue; fi
+              branch=$(jq -r .headRefName <<<"$info")
+              if gh api -X PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha" >/dev/null; then
+                sleep 5
+                if gh workflow run CI --repo "$REPO" --ref "$branch"; then
+                  echo "#$n BEHIND: updated from main, CI dispatched"; progress=1
+                else
+                  echo "#$n BEHIND: updated from main, but CI could not be dispatched (needs workflow_dispatch)"
+                fi
+              else
+                echo "#$n BEHIND: update-branch failed, will retry next run"
+              fi
+              continue
+            fi
+            if [ "$state" = "UNKNOWN" ]; then progress=1; fi
+            if [ "$total" -eq 0 ] || [ "$bad" -ne 0 ] || [ "$state" != "CLEAN" ]; then
+              # Keep polling while CI runs on a branch this run updated.
+              case "$asked" in *" $n "*) progress=1;; esac
+              echo "#$n not ready (state=$state checks=$total notgreen=$bad)"; continue
+            fi
+            if gh pr merge "$n" --repo "$REPO" --merge --delete-branch --match-head-commit "$sha"; then
+              echo "#$n merged: $title"; progress=1
+            else
+              echo "#$n merge failed, will retry next run"
+            fi
+          done < <(gh pr list --repo "$REPO" --author "app/dependabot" --state open --limit 100 --json number,title | jq -c '.[]')
+          [ "$progress" -eq 0 ] && break
+          sleep 30
+          done
