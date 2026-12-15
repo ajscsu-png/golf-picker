@@ -11,7 +11,7 @@ function tokenMatches(candidate: string | undefined, expected: string | undefine
   return diff === 0;
 }
 
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
   // Allow the login page and auth API through
