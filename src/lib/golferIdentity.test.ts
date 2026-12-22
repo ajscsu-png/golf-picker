@@ -13,16 +13,17 @@ test('creates stable temporary golfer ids from odds names', () => {
   assert.equal(createOddsGolferId('Ludvig Åberg'), 'odds:ludvigaberg');
 });
 
+// A full odds row, as the draft page passes it; buildDraftField only reads the name.
+const schefflerOdds = {
+  name: 'Scottie Scheffler',
+  americanOdds: 392,
+  oddsDisplay: '+392',
+  impliedProbability: 0.2,
+  bookmakers: [],
+};
+
 test('uses odds names as the draft field when ESPN has no field yet', () => {
-  const field = buildDraftField([], [
-    {
-      name: 'Scottie Scheffler',
-      americanOdds: 392,
-      oddsDisplay: '+392',
-      impliedProbability: 0.2,
-      bookmakers: [],
-    },
-  ]);
+  const field = buildDraftField([], [schefflerOdds]);
 
   assert.deepEqual(field, [
     {
@@ -36,13 +37,7 @@ test('uses odds names as the draft field when ESPN has no field yet', () => {
 test('keeps ESPN field ids when ESPN has already published the field', () => {
   const field = buildDraftField(
     [{ id: '123', name: 'Scottie Scheffler', worldRanking: 1 }],
-    [{
-      name: 'Scottie Scheffler',
-      americanOdds: 392,
-      oddsDisplay: '+392',
-      impliedProbability: 0.2,
-      bookmakers: [],
-    }]
+    [schefflerOdds]
   );
 
   assert.deepEqual(field, [{ id: '123', name: 'Scottie Scheffler', worldRanking: 1 }]);
