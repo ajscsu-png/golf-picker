@@ -40,7 +40,7 @@ A Masters / golf-tournament pool app for a fixed group of 8 friends — draft go
 - Claude cannot directly read live sheet data — user must paste data or hit the API
 
 ## Stack
-- Next.js 14 (App Router), TypeScript, Tailwind CSS
+- Next.js 16 (App Router), TypeScript, Tailwind CSS
 - No database — Google Sheets is the backend via `src/lib/sheets.ts`
 
 ## Key Files
