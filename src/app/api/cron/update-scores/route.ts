@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  getCuts,
-  getParticipants,
-  getPicks,
-  getTeamScoreHistory,
+  getMomentumInputs,
   getTournaments,
   upsertScores,
   upsertTeamScoreSnapshots,
@@ -25,12 +22,7 @@ async function runUpdate() {
       const scores = await getLeaderboard(tournament.espnEventId, { noCache: true });
       const withId = scores.map((s) => ({ ...s, tournamentId: tournament.id }));
       await upsertScores(withId);
-      const [participants, picks, cuts, existing] = await Promise.all([
-        getParticipants(tournament.id),
-        getPicks(tournament.id),
-        getCuts(tournament.id),
-        getTeamScoreHistory(tournament.id),
-      ]);
+      const { participants, picks, cuts, existing } = await getMomentumInputs(tournament.id);
       const snapshots = captureTeamMomentum({
         tournamentId: tournament.id,
         participants,

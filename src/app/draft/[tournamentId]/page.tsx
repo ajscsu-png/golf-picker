@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { getTournamentById, getParticipants, getPicks } from '@/lib/sheets';
+import { getDraftPageData } from '@/lib/sheets';
 import DraftBoard from '@/components/DraftBoard';
 import Link from 'next/link';
 
@@ -11,11 +11,7 @@ interface Props {
 
 export default async function DraftPage(props: Props) {
   const params = await props.params;
-  const [tournament, participants, picks] = await Promise.all([
-    getTournamentById(params.tournamentId),
-    getParticipants(params.tournamentId),
-    getPicks(params.tournamentId),
-  ]);
+  const { tournament, participants, picks } = await getDraftPageData(params.tournamentId);
 
   if (!tournament) notFound();
 

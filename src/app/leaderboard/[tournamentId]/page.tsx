@@ -1,15 +1,6 @@
 import { notFound } from 'next/navigation';
-import {
-  getTournamentById,
-  getParticipants,
-  getPicks,
-  getScores,
-  getCuts,
-  getTrashMessages,
-  getConfig,
-  getTeamScoreHistory,
-} from '@/lib/sheets';
-import type { ParticipantLeaderboardRow, GolferScore, Cut } from '@/types';
+import { getLeaderboardPageData } from '@/lib/sheets';
+import type { Participant, Pick, ParticipantLeaderboardRow, GolferScore, Cut } from '@/types';
 import Leaderboard from '@/components/Leaderboard';
 import LeaderboardToggle from '@/components/LeaderboardToggle';
 import RefreshScoresButton from '@/components/RefreshScoresButton';
@@ -34,8 +25,8 @@ interface Props {
 }
 
 function buildLeaderboard(
-  participants: Awaited<ReturnType<typeof getParticipants>>,
-  picks: Awaited<ReturnType<typeof getPicks>>,
+  participants: Participant[],
+  picks: Pick[],
   scores: GolferScore[],
   cuts: Cut[],
   cutsPerPerson: number,
@@ -108,16 +99,16 @@ function buildLeaderboard(
 
 export default async function LeaderboardPage(props: Props) {
   const params = await props.params;
-  const [tournament, participants, picks, scores, cuts, trashMessages, lastUpdatedRaw, scoreHistory] = await Promise.all([
-    getTournamentById(params.tournamentId),
-    getParticipants(params.tournamentId),
-    getPicks(params.tournamentId),
-    getScores(params.tournamentId),
-    getCuts(params.tournamentId),
-    getTrashMessages(params.tournamentId),
-    getConfig('last_scores_updated'),
-    getTeamScoreHistory(params.tournamentId),
-  ]);
+  const {
+    tournament,
+    participants,
+    picks,
+    scores,
+    cuts,
+    trashMessages,
+    lastUpdatedRaw,
+    scoreHistory,
+  } = await getLeaderboardPageData(params.tournamentId);
 
   const lastUpdated = (() => {
     if (!lastUpdatedRaw) return null;
