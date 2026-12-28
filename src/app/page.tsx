@@ -1,11 +1,4 @@
-import {
-  getConfig,
-  getTournamentById,
-  getTournaments,
-  getPicks,
-  getParticipants,
-  getScores,
-} from '@/lib/sheets';
+import { getHomePageData } from '@/lib/sheets';
 import { computeDraftOrder, getOnTheClock } from '@/lib/draft';
 import TournamentCard from '@/components/TournamentCard';
 import Link from 'next/link';
@@ -13,23 +6,19 @@ import Link from 'next/link';
 export const dynamic = 'force-dynamic';
 
 export default async function Home() {
-  const [activeTournamentId, allTournaments] = await Promise.all([
-    getConfig('active_tournament_id'),
-    getTournaments(),
-  ]);
-
-  const activeTournament =
-    activeTournamentId ? await getTournamentById(activeTournamentId) : null;
+  const {
+    activeTournamentId,
+    allTournaments,
+    activeTournament,
+    picks,
+    participants,
+  } = await getHomePageData();
 
   let onClockName: string | null = null;
   let pickCount = 0;
   let totalPicks = 0;
 
   if (activeTournament) {
-    const [picks, participants] = await Promise.all([
-      getPicks(activeTournament.id),
-      getParticipants(activeTournament.id),
-    ]);
     pickCount = picks.length;
     totalPicks = participants.length * activeTournament.picksPerPerson;
 

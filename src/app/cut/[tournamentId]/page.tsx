@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { getTournamentById, getParticipants, getPicks, getCuts } from '@/lib/sheets';
+import { getCutPageData } from '@/lib/sheets';
 import { getCurrentRound, getLeaderboard } from '@/lib/espn';
 import CutSelector from './CutSelector';
 
@@ -11,12 +11,7 @@ interface Props {
 
 export default async function CutPage(props: Props) {
   const params = await props.params;
-  const [tournament, participants, picks, cuts] = await Promise.all([
-    getTournamentById(params.tournamentId),
-    getParticipants(params.tournamentId),
-    getPicks(params.tournamentId),
-    getCuts(params.tournamentId),
-  ]);
+  const { tournament, participants, picks, cuts } = await getCutPageData(params.tournamentId);
 
   if (!tournament) notFound();
 

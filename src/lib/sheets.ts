@@ -1,45 +1,119 @@
 import { google } from 'googleapis';
+import type { sheets_v4 } from 'googleapis';
 import type { Tournament, Participant, Pick, GolferScore, Cut, TeamScoreSnapshot } from '@/types';
 
 const SHEET_ID = process.env.GOOGLE_SHEETS_ID!;
 
-function getAuth() {
-  const keyJson = Buffer.from(
-    process.env.GOOGLE_SERVICE_ACCOUNT_KEY!,
-    'base64'
-  ).toString('utf-8');
+let cachedClientKey: string | null = null;
+let cachedSheetsClient: sheets_v4.Sheets | null = null;
+
+function getAuth(email: string, keyBase64: string) {
+  const keyJson = Buffer.from(keyBase64, 'base64').toString('utf-8');
   const key = JSON.parse(keyJson);
 
   return new google.auth.GoogleAuth({
     credentials: {
-      client_email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL!,
+      client_email: email,
       private_key: key.private_key,
     },
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
   });
 }
 
+export function getSheetsClient(): sheets_v4.Sheets {
+  const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL!;
+  const keyBase64 = process.env.GOOGLE_SERVICE_ACCOUNT_KEY!;
+  const cacheKey = `${email}\u0000${keyBase64}`;
+
+  if (!cachedSheetsClient || cachedClientKey !== cacheKey) {
+    cachedSheetsClient = google.sheets({ version: 'v4', auth: getAuth(email, keyBase64) });
+    cachedClientKey = cacheKey;
+  }
+
+  return cachedSheetsClient;
+}
+
 function sheets() {
-  return google.sheets({ version: 'v4', auth: getAuth() });
+  return getSheetsClient();
+}
+
+export interface SheetsReadClient {
+  valuesGet: (sheetName: string) => Promise<string[][]>;
+  valuesBatchGet: (sheetNames: readonly string[]) => Promise<Array<string[][] | undefined>>;
+}
+
+function defaultReadClient(): SheetsReadClient {
+  const client = sheets();
+  return {
+    async valuesGet(sheetName: string) {
+      const res = await client.spreadsheets.values.get({
+        spreadsheetId: SHEET_ID,
+        range: sheetName,
+      });
+      return (res.data.values ?? []) as string[][];
+    },
+    async valuesBatchGet(sheetNames: readonly string[]) {
+      const res = await client.spreadsheets.values.batchGet({
+        spreadsheetId: SHEET_ID,
+        ranges: [...sheetNames],
+      });
+      return (res.data.valueRanges ?? []).map((vr) => vr.values as string[][] | undefined);
+    },
+  };
+}
+
+function isMissingRangeError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('Unable to parse range') || msg.includes('badRequest');
 }
 
 // ─── Generic helpers ────────────────────────────────────────────────────────
 
-async function getRows(sheetName: string): Promise<string[][]> {
+async function getRowsWithClient(
+  sheetName: string,
+  client: SheetsReadClient
+): Promise<string[][]> {
   try {
-    const res = await sheets().spreadsheets.values.get({
-      spreadsheetId: SHEET_ID,
-      range: sheetName,
-    });
-    const rows = res.data.values ?? [];
+    const rows = await client.valuesGet(sheetName);
     return rows.slice(1); // skip header row
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
     // Sheet tab doesn't exist yet — return empty rather than crashing
-    if (msg.includes('Unable to parse range') || msg.includes('badRequest')) {
+    if (isMissingRangeError(err)) {
       return [];
     }
     throw err;
+  }
+}
+
+async function getRows(sheetName: string): Promise<string[][]> {
+  return getRowsWithClient(sheetName, defaultReadClient());
+}
+
+export async function readSheetsBatch(
+  sheetNames: readonly string[],
+  client: SheetsReadClient = defaultReadClient()
+): Promise<Record<string, string[][]>> {
+  const uniqueNames = Array.from(new Set(sheetNames));
+  if (uniqueNames.length === 0) return {};
+
+  try {
+    const valueRanges = await client.valuesBatchGet(uniqueNames);
+    const out: Record<string, string[][]> = {};
+    for (let i = 0; i < uniqueNames.length; i++) {
+      out[uniqueNames[i]] = (valueRanges[i] ?? []).slice(1);
+    }
+    return out;
+  } catch (err: unknown) {
+    // If any optional tab (e.g. Drops, Trash, TeamScoreHistory) doesn't exist yet,
+    // Google Sheets batchGet rejects the batch. Fall back cleanly per tab so
+    // missing tabs return [] just like getRows().
+    if (!isMissingRangeError(err)) {
+      throw err;
+    }
+    const entries = await Promise.all(
+      uniqueNames.map(async (name) => [name, await getRowsWithClient(name, client)] as const)
+    );
+    return Object.fromEntries(entries);
   }
 }
 
@@ -562,4 +636,130 @@ export async function addTrashMessage(
   const createdAt = new Date().toISOString();
   await appendRow('Trash', [id, tournamentId, participantName, message, createdAt]);
   return { id, tournamentId, participantName, message, createdAt };
+}
+
+// ─── Batched page/cron loaders ───────────────────────────────────────────────
+
+function parseConfigValue(rows: string[][], key: string): string | null {
+  const row = rows.find((r) => r[0] === key);
+  return row?.[1] ?? null;
+}
+
+function parseTournaments(rows: string[][]): Tournament[] {
+  return rows.filter((r) => r.length >= 6).map(rowToTournament);
+}
+
+function parseParticipants(rows: string[][], tournamentId: string): Participant[] {
+  return rows
+    .filter((r) => r[0] === tournamentId)
+    .map(rowToParticipant)
+    .sort((a, b) => a.draftPosition - b.draftPosition);
+}
+
+function parsePicks(rows: string[][], tournamentId: string): Pick[] {
+  return rows
+    .filter((r) => r[1] === tournamentId)
+    .map(rowToPick)
+    .sort((a, b) => a.overallPickNumber - b.overallPickNumber);
+}
+
+function parseScores(rows: string[][], tournamentId: string): GolferScore[] {
+  return rows.filter((r) => r[0] === tournamentId).map(rowToScore);
+}
+
+function parseCuts(rows: string[][], tournamentId: string): Cut[] {
+  return rows
+    .filter((r) => r[0] === tournamentId)
+    .map((r) => ({
+      tournamentId: r[0],
+      participantName: r[1],
+      golferEspnId: r[2],
+      golferName: r[3],
+      dropNumber: parseInt(r[4] ?? '1', 10) || 1,
+    }));
+}
+
+function parseTrashMessages(rows: string[][], tournamentId: string): TrashMessage[] {
+  return rows
+    .filter((r) => r[1] === tournamentId)
+    .map((r) => ({
+      id: r[0],
+      tournamentId: r[1],
+      participantName: r[2],
+      message: r[3],
+      createdAt: r[4],
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function parseTeamScoreHistory(rows: string[][], tournamentId: string): TeamScoreSnapshot[] {
+  return rows
+    .filter((row) => row[0] === tournamentId && row.length >= TEAM_SCORE_HISTORY_HEADER.length)
+    .map(rowToTeamScoreSnapshot);
+}
+
+export async function getHomePageData(client?: SheetsReadClient) {
+  const batch = await readSheetsBatch(['Config', 'Tournaments', 'Picks', 'Participants'], client);
+  const activeTournamentId = parseConfigValue(batch.Config ?? [], 'active_tournament_id');
+  const allTournaments = parseTournaments(batch.Tournaments ?? []);
+  const activeTournament = activeTournamentId
+    ? allTournaments.find((t) => t.id === activeTournamentId) ?? null
+    : null;
+
+  return {
+    activeTournamentId,
+    allTournaments,
+    activeTournament,
+    picks: activeTournament ? parsePicks(batch.Picks ?? [], activeTournament.id) : [],
+    participants: activeTournament
+      ? parseParticipants(batch.Participants ?? [], activeTournament.id)
+      : [],
+  };
+}
+
+export async function getLeaderboardPageData(tournamentId: string, client?: SheetsReadClient) {
+  const batch = await readSheetsBatch(
+    ['Tournaments', 'Participants', 'Picks', 'Scores', 'Drops', 'Trash', 'Config', 'TeamScoreHistory'],
+    client
+  );
+  const tournament = parseTournaments(batch.Tournaments ?? []).find((t) => t.id === tournamentId) ?? null;
+  return {
+    tournament,
+    participants: parseParticipants(batch.Participants ?? [], tournamentId),
+    picks: parsePicks(batch.Picks ?? [], tournamentId),
+    scores: parseScores(batch.Scores ?? [], tournamentId),
+    cuts: parseCuts(batch.Drops ?? [], tournamentId),
+    trashMessages: parseTrashMessages(batch.Trash ?? [], tournamentId),
+    lastUpdatedRaw: parseConfigValue(batch.Config ?? [], 'last_scores_updated'),
+    scoreHistory: parseTeamScoreHistory(batch.TeamScoreHistory ?? [], tournamentId),
+  };
+}
+
+export async function getDraftPageData(tournamentId: string, client?: SheetsReadClient) {
+  const batch = await readSheetsBatch(['Tournaments', 'Participants', 'Picks'], client);
+  return {
+    tournament: parseTournaments(batch.Tournaments ?? []).find((t) => t.id === tournamentId) ?? null,
+    participants: parseParticipants(batch.Participants ?? [], tournamentId),
+    picks: parsePicks(batch.Picks ?? [], tournamentId),
+  };
+}
+
+export async function getCutPageData(tournamentId: string, client?: SheetsReadClient) {
+  const batch = await readSheetsBatch(['Tournaments', 'Participants', 'Picks', 'Drops'], client);
+  return {
+    tournament: parseTournaments(batch.Tournaments ?? []).find((t) => t.id === tournamentId) ?? null,
+    participants: parseParticipants(batch.Participants ?? [], tournamentId),
+    picks: parsePicks(batch.Picks ?? [], tournamentId),
+    cuts: parseCuts(batch.Drops ?? [], tournamentId),
+  };
+}
+
+export async function getMomentumInputs(tournamentId: string, client?: SheetsReadClient) {
+  const batch = await readSheetsBatch(['Participants', 'Picks', 'Drops', 'TeamScoreHistory'], client);
+  return {
+    participants: parseParticipants(batch.Participants ?? [], tournamentId),
+    picks: parsePicks(batch.Picks ?? [], tournamentId),
+    cuts: parseCuts(batch.Drops ?? [], tournamentId),
+    existing: parseTeamScoreHistory(batch.TeamScoreHistory ?? [], tournamentId),
+  };
 }
